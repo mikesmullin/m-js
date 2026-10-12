@@ -45,7 +45,46 @@ const insertion = (parent, vnode, dom, nextSibling) => {
     );
   }
   // NOTICE: type must be Node|null to avoid undefined behavior.
-  parent.insertBefore(dom, nextSibling ?? null);
+  // A stale anchor (the out-of-band-move class — see guardedRemoveChild)
+  // would throw NotFoundError and abort the diff mid-flight. The node still
+  // belongs in this parent, so fall back to appending it.
+  const anchor = nextSibling ?? null;
+  if (anchor != null && anchor.parentNode !== parent) {
+    if (DEBUG)
+      console.debug(
+        `[m] insert: stale anchor skipped ${vnode.toString()} anchor=${domToString(anchor)}`,
+        { parent, dom, anchor },
+      );
+    parent.insertBefore(dom, null);
+    return;
+  }
+  parent.insertBefore(dom, anchor);
+};
+
+/**
+ * Remove `dom` from `parent` — but only while the DOM still agrees with the
+ * vdom. Out-of-band mutation (double deletes across overlapping mounts, a
+ * component that moved its own node, a page teardown that outran the vdom)
+ * leaves a tracked node re-parented or already detached; removeChild would
+ * throw NotFoundError and — far worse — abort the redraw mid-diff, wedging
+ * the framework: the corrupt old tree is never advanced, so EVERY subsequent
+ * redraw retries the same throwing diff (observed live: an approve render
+ * wedged a stale page mount and one NotFoundError fired per animation frame,
+ * killing any caller of M.redraw() — a merge button never reached its fetch).
+ * The only safe action when the DOM disagrees is to skip the physical removal
+ * and say so under M.debug; the diff itself stays consistent.
+ */
+const guardedRemoveChild = (parent, vnode, dom) => {
+  if (dom == null) return;
+  if (parent == null || dom.parentNode !== parent) {
+    if (DEBUG)
+      console.debug(
+        `[m] delete: not a child, skipped ${vnode.toString()} parent=${domToString(parent)}`,
+        dom,
+      );
+    return;
+  }
+  parent.removeChild(dom);
 };
 
 // ---------------------------------------------------------------------------
@@ -208,7 +247,7 @@ export class TextVNode {
 
   _delete(parent) {
     if (DEBUG) console.debug(`delete ${this.toString()}`, this.dom);
-    parent?.removeChild(this.dom);
+    guardedRemoveChild(parent, this, this.dom);
   }
 
   _getNextSibling() {
@@ -282,7 +321,7 @@ export class ElementVNode {
     this._cleanup?.();
     this._teardownForeign();
     if (DEBUG) console.debug(`delete ${this.toString()}`, this.dom);
-    parent?.removeChild(this.dom);
+    guardedRemoveChild(parent, this, this.dom);
   }
 
   _patchAttr(add, k, v) {
@@ -362,7 +401,7 @@ export class HTMLElementVNode {
     this._cleanup?.();
     this._teardownForeign();
     if (DEBUG) console.debug(`delete ${this.toString()}`, this.dom);
-    parent?.removeChild(this.dom);
+    guardedRemoveChild(parent, this, this.dom);
   }
 
   _patchAttr(add, k, v) {
@@ -429,7 +468,7 @@ export class RawHTMLVNode {
   _delete(parent) {
     this._cleanup?.();
     this._teardownForeign();
-    parent?.removeChild(this.dom);
+    guardedRemoveChild(parent, this, this.dom);
   }
 
   _patchAttr(add, k, v) {
@@ -628,6 +667,26 @@ export const updateNodes = (parent, oldFragment, newFragment, nextSibling) => {
       const oldVNode = oldSibling?.vnode;
       const next = lastDom;
       if (skip.has(i) && oldSibling != null) {
+        // A stable node is assumed to still sit in `parent`. Out-of-band DOM
+        // mutation can displace it (a foreign move, an overlapping teardown);
+        // leaving it stranded outside the tree means the DOM silently diverges
+        // from the vdom and no later redraw ever brings the content back.
+        // Re-adopt displaced stable nodes at the diff's anchor. (Components are
+        // excluded — their _insert is a no-op by design; their guarded leaf
+        // deletes already keep teardown safe.)
+        const stableDom = newVNode._getNextSibling()?.dom ?? null;
+        if (
+          stableDom &&
+          stableDom.parentNode !== parent &&
+          !(newVNode instanceof ComponentVNode)
+        ) {
+          if (DEBUG)
+            console.debug(
+              `[m] update: re-adopting displaced stable node ${newVNode.toString()}`,
+              stableDom,
+            );
+          newVNode._insert(parent, oldVNode, next);
+        }
         newVNode._recurse(parent, oldVNode, next);
       } else {
         // NOTICE: this is the only point of recursion for create/update;

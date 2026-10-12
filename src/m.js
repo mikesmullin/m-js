@@ -47,7 +47,7 @@ import {
   takePerfStats,
 } from './reactive.js';
 
-const VERSION = '3.5.0';
+const VERSION = '3.6.0';
 
 export {
   reactive,
@@ -153,6 +153,70 @@ function drainLifecycle() {
   }
 }
 
+/**
+ * Reconcile `old` → a freshly built fragment against `parent`, with
+ * self-healing. The healthy path is the plain diff. When a render throws
+ * (a bug, or DOM mutated out-of-band in a way the leaf guards cannot absorb
+ * — e.g. an entire subtree vanished), the corrupt tree is NEVER retried:
+ * retrying replays the same throwing diff on every redraw, forever (observed
+ * live: one wedged redraw fired NotFoundError once per animation frame and
+ * killed any caller of M.redraw() mid-flow). Recovery instead tears down
+ * BOTH trees best-effort (component destroy hooks run here), rebuilds from
+ * scratch, and re-inserts. A rebuild that also throws is quarantined (the
+ * caller's old tree becomes null) so the next redraw starts clean; recovery
+ * guarantees the redraw loop stays alive and converges — not pixel-perfect
+ * DOM under active corruption.
+ *
+ * Returns the fragment the caller must store as its new old tree (null ⇒
+ * full rebuild next redraw).
+ */
+function reconcileHealed(parent, old, build, nextSibling, label) {
+  let next = null;
+  try {
+    next = build();
+    updateNodes(parent, old, next, nextSibling);
+    return next;
+  } catch (e) {
+    console.error(
+      `[m] redraw: ${label} render failed — rebuilding from scratch (the corrupt tree is never retried)`,
+      e,
+    );
+  }
+  if (next) {
+    // The partial new tree: whatever it managed to insert comes down.
+    try {
+      FragmentVNode._delete(next, parent);
+    } catch (e2) {
+      console.error('[m] redraw: recovery teardown (new) failed', e2);
+    }
+  }
+  if (old) {
+    // The corrupt old tree: already-deleted subtrees are absorbed by the
+    // guarded leaf deletes; what remains comes down here.
+    try {
+      FragmentVNode._delete(old, parent);
+    } catch (e3) {
+      console.error('[m] redraw: recovery teardown (old) failed', e3);
+    }
+  }
+  try {
+    next = build();
+    updateNodes(parent, null, next, nextSibling);
+    return next;
+  } catch (e4) {
+    console.error(
+      `[m] redraw: ${label} rebuild failed — quarantined until the next redraw`,
+      e4,
+    );
+    if (next) {
+      try {
+        FragmentVNode._delete(next, parent);
+      } catch (_) {}
+    }
+    return null;
+  }
+}
+
 function performRedraw() {
   bumpRedrawCount();
   if (rootEl && rootFactory) {
@@ -160,14 +224,16 @@ function performRedraw() {
       rootInstance = instantiate(rootFactory());
       rootCtx = { refs: {}, getEl: () => rootEl };
     }
-    const next = renderRoot();
-    updateNodes(rootEl, oldRoot, next, null);
-    oldRoot = next;
+    oldRoot = reconcileHealed(rootEl, oldRoot, renderRoot, null, 'root');
   }
-  for (const mount of mounts) {
-    const next = buildFragment(mount.ast, mount.scope, mount.ctx);
-    updateNodes(mount.parent, mount.old, next, mount.nextSibling);
-    mount.old = next;
+  for (const mount of [...mounts]) {
+    mount.old = reconcileHealed(
+      mount.parent,
+      mount.old,
+      () => buildFragment(mount.ast, mount.scope, mount.ctx),
+      mount.nextSibling,
+      'mount',
+    );
   }
   drainLifecycle();
   renderCount++;

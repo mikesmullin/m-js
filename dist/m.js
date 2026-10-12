@@ -1,4 +1,4 @@
-/*! m.js v3.5.0 | MIT | https://mikesmullin.github.io/m-js/ */
+/*! m.js v3.6.0 | MIT | https://mikesmullin.github.io/m-js/ */
 
 // src/router.js
 var RX_ABSOLUTE_URL = /^(?:\w{1,99}:)?\/\//;
@@ -359,7 +359,24 @@ var insertion = (parent, vnode, dom, nextSibling) => {
   if (DEBUG) {
     console.debug(`insert ${vnode.toString()} parent=${domToString(parent)} nextSibling=${domToString(nextSibling)}`, { parent, dom, nextSibling });
   }
-  parent.insertBefore(dom, nextSibling ?? null);
+  const anchor = nextSibling ?? null;
+  if (anchor != null && anchor.parentNode !== parent) {
+    if (DEBUG)
+      console.debug(`[m] insert: stale anchor skipped ${vnode.toString()} anchor=${domToString(anchor)}`, { parent, dom, anchor });
+    parent.insertBefore(dom, null);
+    return;
+  }
+  parent.insertBefore(dom, anchor);
+};
+var guardedRemoveChild = (parent, vnode, dom) => {
+  if (dom == null)
+    return;
+  if (parent == null || dom.parentNode !== parent) {
+    if (DEBUG)
+      console.debug(`[m] delete: not a child, skipped ${vnode.toString()} parent=${domToString(parent)}`, dom);
+    return;
+  }
+  parent.removeChild(dom);
 };
 var rootDom = (vnode) => {
   for (let v = vnode;v; ) {
@@ -486,7 +503,7 @@ class TextVNode {
   _delete(parent) {
     if (DEBUG)
       console.debug(`delete ${this.toString()}`, this.dom);
-    parent?.removeChild(this.dom);
+    guardedRemoveChild(parent, this, this.dom);
   }
   _getNextSibling() {
     return this;
@@ -548,7 +565,7 @@ class ElementVNode {
     this._teardownForeign();
     if (DEBUG)
       console.debug(`delete ${this.toString()}`, this.dom);
-    parent?.removeChild(this.dom);
+    guardedRemoveChild(parent, this, this.dom);
   }
   _patchAttr(add, k, v) {
     const ns = NS_BY_PREFIX[k.split(":")[0]];
@@ -616,7 +633,7 @@ class HTMLElementVNode {
     this._teardownForeign();
     if (DEBUG)
       console.debug(`delete ${this.toString()}`, this.dom);
-    parent?.removeChild(this.dom);
+    guardedRemoveChild(parent, this, this.dom);
   }
   _patchAttr(add, k, v) {
     if (add)
@@ -669,7 +686,7 @@ class RawHTMLVNode {
   _delete(parent) {
     this._cleanup?.();
     this._teardownForeign();
-    parent?.removeChild(this.dom);
+    guardedRemoveChild(parent, this, this.dom);
   }
   _patchAttr(add, k, v) {
     if (add)
@@ -817,6 +834,12 @@ var updateNodes = (parent, oldFragment, newFragment, nextSibling) => {
       const oldVNode = oldSibling?.vnode;
       const next = lastDom;
       if (skip.has(i) && oldSibling != null) {
+        const stableDom = newVNode._getNextSibling()?.dom ?? null;
+        if (stableDom && stableDom.parentNode !== parent && !(newVNode instanceof ComponentVNode)) {
+          if (DEBUG)
+            console.debug(`[m] update: re-adopting displaced stable node ${newVNode.toString()}`, stableDom);
+          newVNode._insert(parent, oldVNode, next);
+        }
         newVNode._recurse(parent, oldVNode, next);
       } else {
         newVNode._insert(parent, oldVNode, next);
@@ -2668,7 +2691,7 @@ function attachLifecycle(vnode, ast, scope, ctx) {
 }
 
 // src/m.js
-var VERSION = "3.5.0";
+var VERSION = "3.6.0";
 var rootEl = null;
 var rootFactory = null;
 var rootInstance = null;
@@ -2743,6 +2766,43 @@ function drainLifecycle() {
     }
   }
 }
+function reconcileHealed(parent, old, build, nextSibling, label) {
+  let next = null;
+  try {
+    next = build();
+    updateNodes(parent, old, next, nextSibling);
+    return next;
+  } catch (e) {
+    console.error(`[m] redraw: ${label} render failed — rebuilding from scratch (the corrupt tree is never retried)`, e);
+  }
+  if (next) {
+    try {
+      FragmentVNode._delete(next, parent);
+    } catch (e2) {
+      console.error("[m] redraw: recovery teardown (new) failed", e2);
+    }
+  }
+  if (old) {
+    try {
+      FragmentVNode._delete(old, parent);
+    } catch (e3) {
+      console.error("[m] redraw: recovery teardown (old) failed", e3);
+    }
+  }
+  try {
+    next = build();
+    updateNodes(parent, null, next, nextSibling);
+    return next;
+  } catch (e4) {
+    console.error(`[m] redraw: ${label} rebuild failed — quarantined until the next redraw`, e4);
+    if (next) {
+      try {
+        FragmentVNode._delete(next, parent);
+      } catch (_) {}
+    }
+    return null;
+  }
+}
 function performRedraw() {
   bumpRedrawCount();
   if (rootEl && rootFactory) {
@@ -2750,14 +2810,10 @@ function performRedraw() {
       rootInstance = instantiate(rootFactory());
       rootCtx = { refs: {}, getEl: () => rootEl };
     }
-    const next = renderRoot();
-    updateNodes(rootEl, oldRoot, next, null);
-    oldRoot = next;
+    oldRoot = reconcileHealed(rootEl, oldRoot, renderRoot, null, "root");
   }
-  for (const mount of mounts) {
-    const next = buildFragment(mount.ast, mount.scope, mount.ctx);
-    updateNodes(mount.parent, mount.old, next, mount.nextSibling);
-    mount.old = next;
+  for (const mount of [...mounts]) {
+    mount.old = reconcileHealed(mount.parent, mount.old, () => buildFragment(mount.ast, mount.scope, mount.ctx), mount.nextSibling, "mount");
   }
   drainLifecycle();
   renderCount++;

@@ -564,6 +564,22 @@ function instantiateWidget(def, props) {
     data = def(props) || {};
   } else {
     data = Object.create(def);
+    // Every DECLARED prop must exist as an own binding before the first
+    // template build: compiled expressions evaluate inside `with ($scope)`,
+    // and a declared-but-host-omitted prop is not a binding anywhere on the
+    // chain — referencing it throws ReferenceError. That error is invisible
+    // to templates: evaluate() catches it and returns undefined, so a
+    // throwing x-if is indistinguishable from a false one (the node is
+    // silently dropped — blank component, zero console noise). Note that
+    // applyProps below can NOT fix this on its own: it only writes keys the
+    // host actually passed, and `raw[k] !== undefined` is false for a missing
+    // key, so undefined defaults never land.
+    for (const name of declaredProps(def) ?? []) {
+      // `in` (own + prototype chain) mirrors `with`'s HasBinding exactly — a
+      // def-level default (own property on the def) already provides the
+      // binding and must NOT be shadowed with undefined.
+      if (!(name in data)) data[name] = undefined;
+    }
   }
   applyProps(data, props);
   return reactive(data);

@@ -302,7 +302,10 @@ export function buildFragment(astList, scope, ctx) {
 export function buildNode(ast, scope, ctx) {
   if (ast.kind === 'text') return TextVNode._factory(ast.text);
 
-  // x-for is outermost: it produces a keyed fragment of repeated bodies.
+  // x-for is outermost: it produces a keyed fragment of repeated bodies. It
+  // also owns any x-if on the same node — the condition is per row and needs
+  // the row scope, so buildFor evaluates it. Returning here without that would
+  // silently discard the filter and render every row.
   if (ast.for) return buildFor(ast, scope, ctx);
 
   // x-if drops the node entirely.
@@ -377,6 +380,24 @@ function buildFor(ast, scope, ctx) {
     }
     if (spec.index) locals[spec.index] = index;
     const rowScope = makeRowScope(parent, locals);
+
+    // x-if on the same element as x-for is a per-row filter. It is evaluated
+    // against the *row* scope, so it can name the loop variable (`i.alias ===
+    // p.name`) as well as anything inherited from the parent — which is the
+    // only sensible reading, and the one Alpine forces you into by requiring
+    // `<template x-for><template x-if>` nesting. A dropped row simply has no
+    // entry in the keyed fragment, which is the same hole an x-if already
+    // leaves between siblings, so later rows keep their keys.
+    //
+    // Checked before the key bookkeeping: a row that never renders must not
+    // consume a duplicate-key count or raise the duplicate warning.
+    //
+    // An x-if whose expression throws evaluates to undefined and so drops the
+    // row — the safe direction for a filter. Defaulting a throwing filter to
+    // *true* would turn a typo'd property name into "show everything", which
+    // for the per-profile instance list meant a 0-deployed profile still
+    // displayed the running VM.
+    if (ast.if && !evaluate(ast.if.expression, rowScope, ctx)) return;
 
     const key = ast.key
       ? evaluate(ast.key.expression, rowScope, ctx)

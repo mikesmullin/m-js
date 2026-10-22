@@ -555,7 +555,30 @@ export class ComponentVNode {
     delayedLifecycleEvents.push(() => inst.onupdate());
   }
 
-  _insert(parent, old, nextSibling) {}
+  _insert(parent, old, nextSibling) {
+    // A component owns no DOM of its own — its rendered tree does. The keyed diff
+    // calls _insert() on every sibling the LIS did not mark stable, so a no-op
+    // here meant component rows matched by key, updated their props, and NEVER
+    // MOVED: an order-only change left the DOM in its original order with no way
+    // to recover it — not by redrawing, not by re-polling
+    // (tests/component-reorder.test.mjs). Same class of defect FragmentVNode._insert
+    // already fixes one level down.
+    //
+    // Move the OLD instance's tree, not this one's: _update() has already rebuilt
+    // this._vnode, and its leaves are assigned .dom during the _recurse that runs
+    // *after* this call. For a brand-new row `old` is null and nothing has a .dom
+    // yet — _recurse creates and places it, so there is nothing here to move.
+    //
+    // Only relocate a node genuinely live in this parent. insertBefore() throws on
+    // a null dom or a stale anchor, and a throw mid-diff is the wedged-framework
+    // failure guardedRemoveChild() documents; skipping a physical move is always
+    // safer than aborting the diff.
+    const live = old?._vnode;
+    if (!live || isFalsy(live)) return;
+    const dom = rootDom(live);
+    if (!dom || dom.parentNode !== parent) return;
+    live._insert(parent, live, nextSibling);
+  }
 
   _recurse(parent, old, nextSibling) {
     updateNodes(parent, old?._vnode, this._vnode, nextSibling);
@@ -672,8 +695,11 @@ export const updateNodes = (parent, oldFragment, newFragment, nextSibling) => {
         // leaving it stranded outside the tree means the DOM silently diverges
         // from the vdom and no later redraw ever brings the content back.
         // Re-adopt displaced stable nodes at the diff's anchor. (Components are
-        // excluded — their _insert is a no-op by design; their guarded leaf
-        // deletes already keep teardown safe.)
+        // skipped: their _insert does now delegate to the rendered tree, so this
+        // guard is a conservatism rather than a necessity — a component whose node
+        // was moved out-of-band is a rarer and less well-understood failure than an
+        // element's. Revisit only with a real repro. The reorder path below, where
+        // the diff itself is moving the component, does go through _insert.)
         const stableDom = newVNode._getNextSibling()?.dom ?? null;
         if (
           stableDom &&

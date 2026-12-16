@@ -1009,9 +1009,15 @@ M.volatile({
 <!-- objects, ranges, any iterable -->
 <div x-for="(value, key) in settings"></div>
 <div x-for="i in 5"></div>
+
+<!-- and x-if on the same element filters the rows -->
+<li class="row" x-for="post in posts" :key="post.id" x-if="!post.draft"
+    x-text="post.title"></li>
 ```
 
-> Alpine syntax, plus a bare-element form and a wider range of iterables.
+> Alpine syntax, plus a bare-element form, a wider range of iterables, and a
+> same-element `x-if` that filters per row (see
+> [x-if](#x-if) — Alpine needs the nested `<template>` pair for this).
 
 **The centrepiece of the port:**
 
@@ -1020,6 +1026,7 @@ M.volatile({
 - Iterables: arrays, plain objects (`(value, key) in obj`), integers (`i in 5`), anything with `Symbol.iterator`. `$index` is always available.
 - The row scope is a **delegating Proxy**, not a prototype chain: locals shadow the parent, everything else forwards to the parent proxy. An inherited method called from a row is already bound to the store, so `this.items = …` mutates the store — while writing a local cannot leak upward.
 - Duplicate keys are disambiguated and warned about rather than silently collapsing rows.
+- An `x-if` sharing an element with `x-for` is evaluated **per row, in the row scope**, so it can name the loop variable. `$index` refers to the source list, so filtering never renumbers the rows that survive.
 
 **Why it matters:** Lists are where naive rendering falls apart. Without keyed reconciliation, editing one row of a table rebuilds every row — losing focus, scroll and selection, and burning frames. This is the single most valuable thing the virtual DOM buys you.
 
@@ -1127,6 +1134,41 @@ M.wrapIf(open, (kids) => M.html('div', null, kids), kids)
 ```
 
 > Both forms. The bare-element form is not available in Alpine.
+
+**x-if on the same element as x-for is a per-row filter.**
+
+```html
+<!-- show only the instances belonging to this profile -->
+<div x-for="i in instances" :key="i.id" x-if="i.alias === profile.name">
+  <span x-text="i.name"></span>
+</div>
+```
+
+The condition is evaluated **in the row scope**, so it can name the loop variable
+(`i.alias`) as well as anything inherited from the parent (`profile.name`). A row
+that fails it simply has no entry in the keyed fragment — the surviving rows keep
+their keys, so filtering a list does not cost the rest of them their state.
+
+Two deliberate details:
+
+- **`$index` stays the position in the source list**, not in the filtered output.
+  A filter that renumbered rows would make `x-for="n in nums" x-if="$index % 2 === 0"`
+  contradict itself. Use a counter in the scope if you want the filtered ordinal.
+- **A condition that throws drops the row.** Expression errors evaluate to
+  `undefined`, which is falsy. Defaulting them to *true* would turn a typo'd
+  property name into "render everything" — for a filter, the unsafe direction.
+
+This was the silent half of a real bug (v3.6.1): `buildNode` treated `x-for` as
+outermost and returned before reading `ast.if`, so the combination rendered every
+row and discarded the condition — with no console warning, and no lint finding,
+because the template is perfectly valid. The Alpine-style nesting still works and
+is unchanged; use it when the condition must wrap several siblings:
+
+```html
+<template x-for="i in instances" :key="i.id">
+  <template x-if="i.alias === profile.name"><div>…</div></template>
+</template>
+```
 
 **Why toggling one branch does not disturb its neighbours:**
 
@@ -2715,6 +2757,7 @@ Explicit redraw exists for imperative escape hatches, but you rarely need it: an
 #### Better than Alpine here
 
 - **x-if and x-for work on bare elements**, not only inside `<template>`.
+- **x-if composes with x-for on one element** as a per-row filter; Alpine requires the nested `<template x-for><template x-if>` form.
 - **x-for takes objects, integer ranges and any iterable**, and always exposes `$index`.
 - **Keyed reconciliation with LIS reordering** — reversing 20 rows performs 19 moves and rebuilds nothing.
 - **Foreign-target listeners are tracked and torn down** when the element is removed.

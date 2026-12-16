@@ -407,7 +407,7 @@
   </div>
 </div>
 
-<script id="mjs-runtime" type="text/plain">/*! m.js v3.6.0 | MIT | https://mikesmullin.github.io/m-js/ */
+<script id="mjs-runtime" type="text/plain">/*! m.js v3.6.1 | MIT | https://mikesmullin.github.io/m-js/ */
 
 // src/router.js
 var RX_ABSOLUTE_URL = /^(?:\w{1,99}:)?\/\//;
@@ -1167,7 +1167,15 @@ class ComponentVNode {
       children._update();
     delayedLifecycleEvents.push(() => inst.onupdate());
   }
-  _insert(parent, old, nextSibling) {}
+  _insert(parent, old, nextSibling) {
+    const live = old?._vnode;
+    if (!live || isFalsy(live))
+      return;
+    const dom = rootDom(live);
+    if (!dom || dom.parentNode !== parent)
+      return;
+    live._insert(parent, live, nextSibling);
+  }
   _recurse(parent, old, nextSibling) {
     updateNodes(parent, old?._vnode, this._vnode, nextSibling);
   }
@@ -1321,13 +1329,13 @@ var patchAttr = (oldVNode, newVNode) => {
       return;
     }
     if (isPropertyAttr(newVNode.dom, k)) {
-      const next2 = v == null || v === false ? "" : v === true ? true : v;
+      const next = v == null || v === false ? "" : v === true ? true : v;
       if (k === "checked" || k === "selected" || k === "indeterminate" || k === "muted") {
         const b = !!v && v !== "false";
         if (newVNode.dom[k] !== b)
           newVNode.dom[k] = b;
-      } else if (newVNode.dom[k] !== next2) {
-        newVNode.dom[k] = next2;
+      } else if (newVNode.dom[k] !== next) {
+        newVNode.dom[k] = next;
       }
       return;
     }
@@ -1704,7 +1712,7 @@ function parseForExpression(expression) {
   const raw = String(expression);
   const destrMatch = raw.match(/^\s*(\[.*?\]|\{.*?\})\s*(?:,\s*([A-Za-z_$][\w$]*))?\s+(?:in|of)\s+(.+)$/s);
   if (destrMatch) {
-    const [, destr, index2, list2] = destrMatch;
+    const [, destr, index, list] = destrMatch;
     const trimmed = destr.trim();
     let names;
     if (trimmed.startsWith("[")) {
@@ -1739,7 +1747,7 @@ function parseForExpression(expression) {
         }
       }
     }
-    return { item: names[0], index: index2, list: list2.trim(), raw, destr: names, destrRaw: trimmed };
+    return { item: names[0], index, list: list.trim(), raw, destr: names, destrRaw: trimmed };
   }
   const match = raw.match(/^\s*\(?\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([A-Za-z_$][\w$]*))?\s*\)?\s+(?:in|of)\s+(.+)$/);
   if (!match) {
@@ -1975,14 +1983,14 @@ function reactive(target) {
       track(obj, key);
       const val = Reflect.get(obj, key, receiver);
       if (typeof val === "function" && Object.prototype.hasOwnProperty.call(obj, key)) {
-        let cache2 = boundMethodCache.get(obj);
-        if (!cache2) {
-          cache2 = new Map;
-          boundMethodCache.set(obj, cache2);
+        let cache = boundMethodCache.get(obj);
+        if (!cache) {
+          cache = new Map;
+          boundMethodCache.set(obj, cache);
         }
-        if (!cache2.has(key))
-          cache2.set(key, bindMethod(val, proxy));
-        return cache2.get(key);
+        if (!cache.has(key))
+          cache.set(key, bindMethod(val, proxy));
+        return cache.get(key);
       }
       if (canReactive(val))
         return reactive(val);
@@ -2095,8 +2103,8 @@ function getStoresRoot() {
 }
 var exprCache = new Map;
 var actionCache = new Map;
-function compile(cache2, expr, body) {
-  let fn = cache2.get(expr);
+function compile(cache, expr, body) {
+  let fn = cache.get(expr);
   if (fn !== undefined)
     return fn;
   try {
@@ -2104,7 +2112,7 @@ function compile(cache2, expr, body) {
   } catch (_) {
     fn = null;
   }
-  cache2.set(expr, fn);
+  cache.set(expr, fn);
   return fn;
 }
 function buildMagics(scope, ctx = {}) {
@@ -2184,14 +2192,14 @@ function evaluateAction(expr, scope, ctx, $event) {
 function assignPath(scope, path, value) {
   const trimmed = String(path).trim();
   if (trimmed.startsWith("$store.")) {
-    const parts2 = trimmed.slice(7).split(".");
-    let obj2 = getStoresRoot();
-    for (let i = 0;i < parts2.length - 1; i++) {
-      obj2 = obj2[parts2[i]];
-      if (obj2 == null)
+    const parts = trimmed.slice(7).split(".");
+    let obj = getStoresRoot();
+    for (let i = 0;i < parts.length - 1; i++) {
+      obj = obj[parts[i]];
+      if (obj == null)
         return;
     }
-    obj2[parts2[parts2.length - 1]] = value;
+    obj[parts[parts.length - 1]] = value;
     return;
   }
   const parts = trimmed.split(".");
@@ -2555,6 +2563,8 @@ function buildFor(ast, scope, ctx) {
     if (spec.index)
       locals[spec.index] = index;
     const rowScope = makeRowScope(parent, locals);
+    if (ast.if && !evaluate(ast.if.expression, rowScope, ctx))
+      return;
     const key = ast.key ? evaluate(ast.key.expression, rowScope, ctx) : index;
     const base = keyToSid(key);
     const dup = seen.get(base) || 0;
@@ -2663,9 +2673,9 @@ function collectComponentProps(def, ast, scope, ctx) {
   }
   const props = {};
   for (const name of names) {
-    const bind2 = (ast.binds || []).find((b) => b.arg === name);
-    if (bind2) {
-      props[name] = evaluate(bind2.expression, scope, ctx);
+    const bind = (ast.binds || []).find((b) => b.arg === name);
+    if (bind) {
+      props[name] = evaluate(bind.expression, scope, ctx);
     } else if (ast.attrs && Object.prototype.hasOwnProperty.call(ast.attrs, name)) {
       const raw = ast.attrs[name];
       props[name] = raw === "" ? true : raw;
@@ -2718,6 +2728,10 @@ function instantiateWidget(def, props) {
     data = def(props) || {};
   } else {
     data = Object.create(def);
+    for (const name of declaredProps(def) ?? []) {
+      if (!(name in data))
+        data[name] = undefined;
+    }
   }
   applyProps(data, props);
   return reactive(data);
@@ -3100,7 +3114,7 @@ function attachLifecycle(vnode, ast, scope, ctx) {
 }
 
 // src/m.js
-var VERSION = "3.6.0";
+var VERSION = "3.6.1";
 var rootEl = null;
 var rootFactory = null;
 var rootInstance = null;
@@ -3448,20 +3462,20 @@ if (typeof window !== "undefined") {
   window.m = M;
 }
 export {
-  takePerfStats,
-  takeDrawCalls,
-  reactive,
-  m_default as m,
-  longestIncreasingSubsequence,
-  initTree,
-  flushSync,
-  effect,
-  destroyTree,
-  m_default as default,
-  createStore,
-  clearStore,
+  M,
   Router,
-  M
+  clearStore,
+  createStore,
+  m_default as default,
+  destroyTree,
+  effect,
+  flushSync,
+  initTree,
+  longestIncreasingSubsequence,
+  m_default as m,
+  reactive,
+  takeDrawCalls,
+  takePerfStats
 };
 </script>
 
@@ -3637,7 +3651,7 @@ const ITEMS = [
   hideHead: true,
   custom: `
   <header class="hero">
-    <p class="kicker">m.js · v3.6.0</p>
+    <p class="kicker">m.js · v3.6.1</p>
     <h1 class="hero-title"><span class="grad">Minimalist UI</span><br>for the modern web</h1>
     <p class="hero-sub">
       Alpine-style <code>x-*</code> directives, <code>$store</code>, a client Router and hot
@@ -4366,14 +4380,20 @@ M.html('a', { href: '/user/' + id }, M.text('Profile'))`,
 
 <!-- objects, ranges, any iterable -->
 <div x-for="(value, key) in settings"></div>
-<div x-for="i in 5"></div>`,
-  v3note: 'Alpine syntax, plus a bare-element form and a wider range of iterables.',
+<div x-for="i in 5"></div>
+
+<!-- and x-if on the same element filters the rows -->
+<li class="row" x-for="post in posts" :key="post.id" x-if="!post.draft"
+    x-text="post.title"></li>`,
+  v3note: 'Alpine syntax, plus a bare-element form, a wider range of iterables, and a same-element <code>x-if</code> that filters per row — Alpine needs the nested <code>&lt;template x-for&gt;&lt;template x-if&gt;</code> pair for this.',
   notes: { kind: 'info', title: 'The centrepiece of the port', items: [
     'Each row becomes a keyed sibling in a <code>volatile()</code> fragment. The diff computes a <strong>longest increasing subsequence</strong> over the old→new index map, so a maximal stable run of rows never moves — reversing 20 items performs 19 moves, not 40 create/destroys.',
     'Row identity is real: reorder a list and the DOM nodes are the <em>same objects</em>, carrying scroll, focus and input state with them.',
     'Iterables: arrays, plain objects (<code>(value, key) in obj</code>), integers (<code>i in 5</code>), anything with <code>Symbol.iterator</code>. <code>$index</code> is always available.',
     'The row scope is a <strong>delegating Proxy</strong>, not a prototype chain: locals shadow the parent, everything else forwards to the parent proxy. An inherited method called from a row is already bound to the store, so <code>this.items = …</code> mutates the store — while writing a local cannot leak upward.',
-    'Duplicate keys are disambiguated and warned about rather than silently collapsing rows.'
+    'Duplicate keys are disambiguated and warned about rather than silently collapsing rows.',
+    'An <code>x-if</code> sharing an element with <code>x-for</code> is evaluated <strong>per row, in the row scope</strong>, so it can name the loop variable (<code>i.alias === profile.name</code>) as well as anything inherited from the parent. A row that fails it simply has no entry in the keyed fragment, so the surviving rows keep their keys.',
+    'Two deliberate details of that filter: <code>$index</code> stays the position in the <strong>source</strong> list, because a filter that renumbered rows would make <code>x-if="$index % 2 === 0"</code> contradict itself; and a condition that <strong>throws</strong> drops the row rather than keeping it — expression errors evaluate to <code>undefined</code>, and defaulting those to <em>true</em> would turn a typo’d property into “render everything”, the unsafe direction for a filter. (v3.6.1 fixed the combination rendering every row: <code>buildNode</code> returned on <code>x-for</code> before ever reading <code>ast.if</code>, silently and with no lint finding, because the template is valid.)'
   ]},
   why: 'Lists are where naive rendering falls apart. Without keyed reconciliation, editing one row of a table rebuilds every row — losing focus, scroll and selection, and burning frames. This is the single most valuable thing the virtual DOM buys you.',
   examples: [
@@ -4447,8 +4467,13 @@ M.wrapIf(open, (kids) => M.html('div', null, kids), kids)`,
 </template>
 
 <!-- and so does the bare element form -->
-<div x-if="open">…</div>`,
-  v3note: 'Both forms. The bare-element form is not available in Alpine.',
+<div x-if="open">…</div>
+
+<!-- and it filters rows when it shares an element with x-for -->
+<div x-for="i in instances" :key="i.id" x-if="i.alias === profile.name">
+  <span x-text="i.name"></span>
+</div>`,
+  v3note: 'Both forms. The bare-element form is not available in Alpine. On the same element as <code>x-for</code>, <code>x-if</code> is a <strong>per-row</strong> filter evaluated in the row scope — see <a href="#x-for">x-for</a>.',
   notes: { kind: 'info', title: 'Why toggling one branch does not disturb its neighbours', items: [
     'Children are keyed by their position in the <strong>AST</strong>, not in the rendered output. An <code>x-if</code> that renders nothing leaves a hole rather than shifting every later sibling\'s key.',
     'Without that, toggling a conditional would renumber its siblings and each would look like a different element at its index. This was a real bug during the port: a <code>&lt;div x-if&gt;</code> appearing in a slot previously held by a <code>&lt;button&gt;</code> was created but never inserted, because the changed node still counted toward the stable subsequence.',
@@ -5582,6 +5607,7 @@ M.takePerfStats()        // { flushes, effects, redraws }`, 'js')}
     <h4>Better than Alpine here</h4>
     <ul>
       <li><b>x-if and x-for work on bare elements</b>, not only inside <code>&lt;template&gt;</code>.</li>
+      <li><b>x-if composes with x-for on one element</b> as a per-row filter; Alpine requires the nested <code>&lt;template x-for&gt;&lt;template x-if&gt;</code> form.</li>
       <li><b>x-for takes objects, integer ranges and any iterable</b>, and always exposes <code>$index</code>.</li>
       <li><b>Keyed reconciliation with LIS reordering</b> — reversing 20 rows performs 19 moves and rebuilds
       nothing.</li>

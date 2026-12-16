@@ -1,4 +1,4 @@
-/*! m.js v3.6.0 | MIT | https://mikesmullin.github.io/m-js/ */
+/*! m.js v3.6.1 | MIT | https://mikesmullin.github.io/m-js/ */
 
 // src/router.js
 var RX_ABSOLUTE_URL = /^(?:\w{1,99}:)?\/\//;
@@ -758,7 +758,15 @@ class ComponentVNode {
       children._update();
     delayedLifecycleEvents.push(() => inst.onupdate());
   }
-  _insert(parent, old, nextSibling) {}
+  _insert(parent, old, nextSibling) {
+    const live = old?._vnode;
+    if (!live || isFalsy(live))
+      return;
+    const dom = rootDom(live);
+    if (!dom || dom.parentNode !== parent)
+      return;
+    live._insert(parent, live, nextSibling);
+  }
   _recurse(parent, old, nextSibling) {
     updateNodes(parent, old?._vnode, this._vnode, nextSibling);
   }
@@ -912,13 +920,13 @@ var patchAttr = (oldVNode, newVNode) => {
       return;
     }
     if (isPropertyAttr(newVNode.dom, k)) {
-      const next2 = v == null || v === false ? "" : v === true ? true : v;
+      const next = v == null || v === false ? "" : v === true ? true : v;
       if (k === "checked" || k === "selected" || k === "indeterminate" || k === "muted") {
         const b = !!v && v !== "false";
         if (newVNode.dom[k] !== b)
           newVNode.dom[k] = b;
-      } else if (newVNode.dom[k] !== next2) {
-        newVNode.dom[k] = next2;
+      } else if (newVNode.dom[k] !== next) {
+        newVNode.dom[k] = next;
       }
       return;
     }
@@ -1295,7 +1303,7 @@ function parseForExpression(expression) {
   const raw = String(expression);
   const destrMatch = raw.match(/^\s*(\[.*?\]|\{.*?\})\s*(?:,\s*([A-Za-z_$][\w$]*))?\s+(?:in|of)\s+(.+)$/s);
   if (destrMatch) {
-    const [, destr, index2, list2] = destrMatch;
+    const [, destr, index, list] = destrMatch;
     const trimmed = destr.trim();
     let names;
     if (trimmed.startsWith("[")) {
@@ -1330,7 +1338,7 @@ function parseForExpression(expression) {
         }
       }
     }
-    return { item: names[0], index: index2, list: list2.trim(), raw, destr: names, destrRaw: trimmed };
+    return { item: names[0], index, list: list.trim(), raw, destr: names, destrRaw: trimmed };
   }
   const match = raw.match(/^\s*\(?\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([A-Za-z_$][\w$]*))?\s*\)?\s+(?:in|of)\s+(.+)$/);
   if (!match) {
@@ -1566,14 +1574,14 @@ function reactive(target) {
       track(obj, key);
       const val = Reflect.get(obj, key, receiver);
       if (typeof val === "function" && Object.prototype.hasOwnProperty.call(obj, key)) {
-        let cache2 = boundMethodCache.get(obj);
-        if (!cache2) {
-          cache2 = new Map;
-          boundMethodCache.set(obj, cache2);
+        let cache = boundMethodCache.get(obj);
+        if (!cache) {
+          cache = new Map;
+          boundMethodCache.set(obj, cache);
         }
-        if (!cache2.has(key))
-          cache2.set(key, bindMethod(val, proxy));
-        return cache2.get(key);
+        if (!cache.has(key))
+          cache.set(key, bindMethod(val, proxy));
+        return cache.get(key);
       }
       if (canReactive(val))
         return reactive(val);
@@ -1686,8 +1694,8 @@ function getStoresRoot() {
 }
 var exprCache = new Map;
 var actionCache = new Map;
-function compile(cache2, expr, body) {
-  let fn = cache2.get(expr);
+function compile(cache, expr, body) {
+  let fn = cache.get(expr);
   if (fn !== undefined)
     return fn;
   try {
@@ -1695,7 +1703,7 @@ function compile(cache2, expr, body) {
   } catch (_) {
     fn = null;
   }
-  cache2.set(expr, fn);
+  cache.set(expr, fn);
   return fn;
 }
 function buildMagics(scope, ctx = {}) {
@@ -1775,14 +1783,14 @@ function evaluateAction(expr, scope, ctx, $event) {
 function assignPath(scope, path, value) {
   const trimmed = String(path).trim();
   if (trimmed.startsWith("$store.")) {
-    const parts2 = trimmed.slice(7).split(".");
-    let obj2 = getStoresRoot();
-    for (let i = 0;i < parts2.length - 1; i++) {
-      obj2 = obj2[parts2[i]];
-      if (obj2 == null)
+    const parts = trimmed.slice(7).split(".");
+    let obj = getStoresRoot();
+    for (let i = 0;i < parts.length - 1; i++) {
+      obj = obj[parts[i]];
+      if (obj == null)
         return;
     }
-    obj2[parts2[parts2.length - 1]] = value;
+    obj[parts[parts.length - 1]] = value;
     return;
   }
   const parts = trimmed.split(".");
@@ -2146,6 +2154,8 @@ function buildFor(ast, scope, ctx) {
     if (spec.index)
       locals[spec.index] = index;
     const rowScope = makeRowScope(parent, locals);
+    if (ast.if && !evaluate(ast.if.expression, rowScope, ctx))
+      return;
     const key = ast.key ? evaluate(ast.key.expression, rowScope, ctx) : index;
     const base = keyToSid(key);
     const dup = seen.get(base) || 0;
@@ -2254,9 +2264,9 @@ function collectComponentProps(def, ast, scope, ctx) {
   }
   const props = {};
   for (const name of names) {
-    const bind2 = (ast.binds || []).find((b) => b.arg === name);
-    if (bind2) {
-      props[name] = evaluate(bind2.expression, scope, ctx);
+    const bind = (ast.binds || []).find((b) => b.arg === name);
+    if (bind) {
+      props[name] = evaluate(bind.expression, scope, ctx);
     } else if (ast.attrs && Object.prototype.hasOwnProperty.call(ast.attrs, name)) {
       const raw = ast.attrs[name];
       props[name] = raw === "" ? true : raw;
@@ -2309,6 +2319,10 @@ function instantiateWidget(def, props) {
     data = def(props) || {};
   } else {
     data = Object.create(def);
+    for (const name of declaredProps(def) ?? []) {
+      if (!(name in data))
+        data[name] = undefined;
+    }
   }
   applyProps(data, props);
   return reactive(data);
@@ -2691,7 +2705,7 @@ function attachLifecycle(vnode, ast, scope, ctx) {
 }
 
 // src/m.js
-var VERSION = "3.6.0";
+var VERSION = "3.6.1";
 var rootEl = null;
 var rootFactory = null;
 var rootInstance = null;
@@ -3039,18 +3053,18 @@ if (typeof window !== "undefined") {
   window.m = M;
 }
 export {
-  takePerfStats,
-  takeDrawCalls,
-  reactive,
-  m_default as m,
-  longestIncreasingSubsequence,
-  initTree,
-  flushSync,
-  effect,
-  destroyTree,
-  m_default as default,
-  createStore,
-  clearStore,
+  M,
   Router,
-  M
+  clearStore,
+  createStore,
+  m_default as default,
+  destroyTree,
+  effect,
+  flushSync,
+  initTree,
+  longestIncreasingSubsequence,
+  m_default as m,
+  reactive,
+  takeDrawCalls,
+  takePerfStats
 };

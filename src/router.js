@@ -26,7 +26,30 @@ let basePath = '';
 let mode = 'path';
 
 /** @type {((title: string) => string) | null} */
-let formatTitle = null;
+let formatTitleFn = null;
+
+/**
+ * Map a raw route title through the registered title format (if any).
+ * @param {string} title
+ * @returns {string}
+ */
+function formatTitle(title) {
+  return typeof formatTitleFn === 'function' ? formatTitleFn(title) : title;
+}
+
+/**
+ * The one place document.title is written: format the raw route title,
+ * then assign. Returns the formatted title (for history state).
+ * @param {string} rawTitle
+ * @returns {string}
+ */
+function applyTitle(rawTitle) {
+  const title = formatTitle(rawTitle);
+  if (typeof title === 'string' && title) {
+    document.title = title;
+  }
+  return title;
+}
 
 /** @type {(() => void) | null} */
 let onChange = null;
@@ -196,7 +219,19 @@ export class Router {
    * @param {(title: string) => string} [fn]
    */
   static setTitleFormat(fn) {
-    formatTitle = fn;
+    formatTitleFn = fn;
+    const matched = Router.match(currentUri);
+    if (matched) applyTitle(matched.route.title);
+  }
+
+  /**
+   * Map a raw title through the registered format (identity when unset),
+   * for code outside the router that writes document.title itself.
+   * @param {string} title
+   * @returns {string}
+   */
+  static formatTitle(title) {
+    return formatTitle(title);
   }
 
   /**
@@ -270,13 +305,7 @@ export class Router {
     }
     currentUri = path;
     params = matched.params;
-    let title = matched.route.title;
-    if (typeof formatTitle === 'function') {
-      title = formatTitle(title);
-    }
-    if (typeof title === 'string' && title) {
-      document.title = title;
-    }
+    const title = applyTitle(matched.route.title);
     const full = locationFor(path);
     if (currentLocation() !== full) {
       // Assigning the hash creates the same history entry as pushState and is
@@ -323,11 +352,7 @@ export class Router {
     const matched = Router.match(path);
     currentUri = path;
     params = matched?.params ?? {};
-    if (matched) {
-      let title = matched.route.title;
-      if (typeof formatTitle === 'function') title = formatTitle(title);
-      if (typeof title === 'string' && title) document.title = title;
-    }
+    if (matched) applyTitle(matched.route.title);
     onChange?.();
   }
 
@@ -385,9 +410,7 @@ export class Router {
     currentUri = path;
     params = matched?.params ?? {};
     if (matched) {
-      let title = matched.route.title;
-      if (typeof formatTitle === 'function') title = formatTitle(title);
-      if (typeof title === 'string' && title) document.title = title;
+      const title = applyTitle(matched.route.title);
       // Keep address bar under base (e.g. /m-js/ not bare host path)
       const full = locationFor(path);
       if (currentLocation() !== full) {
